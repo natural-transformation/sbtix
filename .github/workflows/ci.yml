@@ -98,6 +98,9 @@ jobs:
       - name: Parse Nix templates
         run: nix-instantiate --parse plugin/nix-exprs/sbtix.nix
 
+      - name: Check offline mirror layout
+        run: nix develop . --command nix-build tests/mk-repo.nix --no-out-link
+
       - name: Build sbtix
         run: nix build .#sbtix -L
 
