@@ -16,7 +16,7 @@ if [[ ! -x "${SBTIX_BIN}" ]]; then
 fi
 
 if [[ -d "${repo_root}/result/plugin-repo" ]]; then
-  test -f "${repo_root}/result/plugin-repo/se.nullable.sbtix/sbtix_sbt2_3/2.0.0/jars/sbtix_sbt2_3.jar"
+  test -f "${repo_root}/result/plugin-repo/se.nullable.sbtix/sbtix_sbt2_3/2.0.1/jars/sbtix_sbt2_3.jar"
 fi
 
 workroot="$(mktemp -d "${SBTIX_TEST_TMPDIR:-/tmp}/sbtix-sbt2-cli.XXXXXX")"

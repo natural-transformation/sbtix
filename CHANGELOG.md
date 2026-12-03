@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.0.1
+
+- Build offline dependency mirrors in one Python process and reuse the mirror’s content-addressed links when packaging applications. In three paired offline builds with dependencies already cached, the example app’s median build time fell from 111.50 s to 55.65 s.
+- Generate Maven version metadata from the directories present in the finished mirror, preserving locked versions on case-sensitive and case-insensitive stores.
+
 ## 2.0.0
 
 sbtix 2 supports sbt 2.x builds only. [MIGRATION.md](MIGRATION.md) lists the steps for projects that come from sbtix 1.x.

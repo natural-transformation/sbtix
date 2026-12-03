@@ -30,7 +30,7 @@ build on sbt 2.0.0.
 ### 1. Update the sbtix input
 
 ```nix
-sbtix.url = "github:natural-transformation/sbtix/v2.0.0";
+sbtix.url = "github:natural-transformation/sbtix/v2.0.1";
 ```
 
 Then update the lock:
