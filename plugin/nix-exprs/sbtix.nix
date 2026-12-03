@@ -1,5 +1,5 @@
 # This file originates from SBTix
-{ runCommand, fetchurl, lib, stdenv, jdk, jre, sbt, writeText, makeWrapper, gawk
+{ runCommand, fetchurl, lib, stdenv, jdk, jre, sbt, writeText, makeWrapper, gawk, python3
 }:
 let
     inherit (lib)
@@ -9,11 +9,8 @@ let
       concatStringsSep
       flatten
       foldr
-      init
       mapAttrsToList
       optionalString
-      splitString
-      toLower
       unique
       ;
 
@@ -198,92 +195,98 @@ in rec {
       filter = path: type: !(type == "directory" && baseNameOf path == "target");
     };
 
-    mkRepo = name: artifacts: localBuildsRepo: runCommand name {}
-        (let
-            parentDirs = filePath:
-                concatStringsSep "/" (init (splitString "/" filePath));
-            synthesizeMavenMetadata = ''
-              for repoRoot in "$out"/*; do
-                [ -d "$repoRoot" ] || continue
-                [ "$(basename "$repoRoot")" != "cas" ] || continue
-                find "$repoRoot" -type d | while IFS= read -r moduleDir; do
-                  module="$(basename "$moduleDir")"
-                  versions="$(
-                    for versionDir in "$moduleDir"/*; do
-                      [ -d "$versionDir" ] || continue
-                      version="$(basename "$versionDir")"
-                      if find "$versionDir" \( -type f -o -type l \) \( -name "$module-$version.*" -o -name "$module-$version-*.*" \) -print -quit | grep -q .; then
-                        printf '%s\n' "$version"
-                      fi
-                    done | sort -u
-                  )"
-                  [ -n "$versions" ] || continue
+    mkRepo = name: artifacts: localBuildsRepo:
+      let
+        manifestEntry = path: attrs:
+          let built = attrs.type or null == "built";
+          in {
+            inherit path;
+            source = if built then
+              if localBuildsRepo == "" then
+                abort "'sbtixBuildInputs' parameter missing from 'buildSbtProgram'/'buildSbtLibrary', but local dependencies found."
+              else
+                # Link directly to a store file so the final package can reference
+                # a local artifact without retaining the entire local repository.
+                copyFile (baseNameOf attrs.path) (localBuildsRepo + "/" + attrs.path)
+            else fetchurl { inherit (attrs) url sha256; };
+            sha256 = if built then null else attrs.sha256;
+          };
+      in runCommand name {
+        nativeBuildInputs = [ python3 ];
+        manifest = builtins.toJSON (mapAttrsToList manifestEntry artifacts);
+        passAsFile = [ "manifest" ];
+      } ''
+        mkdir -p "$out/cas"
+        cd "$out"
+        python3 - "$manifestPath" <<'PY'
+        import hashlib
+        import json
+        import os
+        import sys
+        import xml.etree.ElementTree as ET
+        from collections import defaultdict
+        from fnmatch import fnmatchcase
+        from pathlib import Path
 
-                  relative="''${moduleDir#"$repoRoot"/}"
-                  groupPath="$(dirname "$relative")"
-                  if [ "$groupPath" = "." ]; then
-                    groupId=""
-                  else
-                    groupId="$(printf '%s' "$groupPath" | tr '/' '.')"
-                  fi
+        with open(sys.argv[1]) as manifest:
+            entries = json.load(manifest)
 
-                  metadataFile="$moduleDir/maven-metadata.xml"
-                  {
-                    printf '%s\n' '<metadata>'
-                    [ -z "$groupId" ] || printf '  <groupId>%s</groupId>\n' "$groupId"
-                    printf '  <artifactId>%s</artifactId>\n' "$module"
-                    printf '%s\n' '  <versioning>'
-                    printf '%s\n' '    <versions>'
-                    printf '%s\n' "$versions" | while IFS= read -r version; do
-                      printf '      <version>%s</version>\n' "$version"
-                    done
-                    printf '%s\n' '    </versions>'
-                    printf '%s\n' '  </versioning>'
-                    printf '%s\n' '</metadata>'
-                  } > "$metadataFile"
-                done
-              done
-            '';
-            linkArtifact = outputPath: urlAttrs:
-                let
-                  artifact =
-                    if urlAttrs.type or null == "built" then
-                      if localBuildsRepo == "" then
-                        abort "'sbtixBuildInputs' parameter missing from 'buildSbtProgram'/'buildSbtLibrary', but local dependencies found."
-                      else
-                        # Unlike fetched JARs which are content addressed derivations by virtue of being fixed-output,
-                        # these copies are not content addressed, because ca-derivations is still experimental.
-                        # This is unfortunate, because it will create duplication in the store during builds and development,
-                        # but at least these can be GC-ed and allow the end result to only reference the single JARs that
-                        # result from this copying operation.
-                        copyFile (baseNameOf urlAttrs.path) (localBuildsRepo + "/" + urlAttrs.path)
-                    else
-                      # Use standard sha256 attribute
-                      fetchurl { url = urlAttrs.url; sha256 = urlAttrs.sha256; };
-                  hashBash =
-                    if urlAttrs.type or null == "built"
-                    then ''$(sha256sum "${artifact}" | cut -c -64)''
-                    # Use sha256 directly
-                    else ''$(echo ${toLower urlAttrs.sha256} | tr / _)'';
+        cas = {}
+        for entry in entries:
+            path = Path(entry["path"].lstrip("/"))
+            source = entry["source"]
+            path.parent.mkdir(parents=True, exist_ok=True)
+            # Distinct lock keys can resolve to the same mirror path.
+            if path.is_symlink():
+                path.unlink()
+            path.symlink_to(source)
 
-                  # Extract if this is a POM file
-                  isPom = (builtins.match ".*\\.pom$" outputPath) != null;
-                  
-                  # For POM files, we need to create symlinks in both the parent directory and artifact path
-                  pomLinks = if isPom then [
-                    ''ln -fsn "${artifact}" "$out/${outputPath}"''
-                  ] else [];
-                in
-                [ ''mkdir -p "$out/${parentDirs outputPath}"''
-                  ''ln -fsn "${artifact}" "$out/${outputPath}"''
-                  # TODO: include the executable bit as a suffix of the hash.
-                  #       Shouldn't matter in our use case though.
-                  ''ln -fsn "${artifact}" "$out/cas/${hashBash}"''
-                ] ++ pomLinks;
-        in
-            ''
-              mkdir -p $out/cas
-            '' + concatStringsSep "\n" (concatLists (mapAttrsToList linkArtifact artifacts)) + "\n" + synthesizeMavenMetadata);
+            if entry["sha256"] is None:
+                sha256 = hashlib.sha256()
+                with open(source, "rb") as artifact:
+                    while chunk := artifact.read(1024 * 1024):
+                        sha256.update(chunk)
+                digest = sha256.hexdigest()
+            else:
+                digest = entry["sha256"].lower().replace("/", "_")
+            # The last artifact in lock-path order supplies the link for a shared hash.
+            cas[digest] = source
+
+        for digest, source in cas.items():
+            (Path("cas") / digest).symlink_to(source)
+
+        # Walk the finished mirror once so aliases use the names and directories
+        # present on this filesystem. Each physical module gets one version set.
+        versions = defaultdict(set)
+        for directory, subdirs, files in os.walk("."):
+            if directory == ".":
+                subdirs[:] = [name for name in subdirs if name != "cas" and not name.startswith(".")]
+                continue
+            for name in files:
+                # Classifier artifacts can live below the version directory.
+                for version_dir in (Path(directory) / name).parents:
+                    module_dir = version_dir.parent
+                    if not module_dir.parts:
+                        break
+                    if version_dir.name.startswith("."):
+                        continue
+                    prefix = f"{module_dir.name}-{version_dir.name}"
+                    if fnmatchcase(name, prefix + ".*") or fnmatchcase(name, prefix + "-*.*"):
+                        versions[module_dir].add(version_dir.name)
+
+        for module_dir, revisions in versions.items():
+            metadata = ET.Element("metadata")
+            group = ".".join(module_dir.parts[1:-1])
+            if group:
+                ET.SubElement(metadata, "groupId").text = group
+            ET.SubElement(metadata, "artifactId").text = module_dir.name
+            version_list = ET.SubElement(ET.SubElement(metadata, "versioning"), "versions")
+            for revision in sorted(revisions):
+                ET.SubElement(version_list, "version").text = revision
+            ET.indent(metadata)
+            (module_dir / "maven-metadata.xml").write_bytes(ET.tostring(metadata, encoding="utf-8") + b"\n")
+        PY
+      '';
 
     repoConfig = {repos, nixrepo, name}:
         let
@@ -332,16 +335,6 @@ in rec {
               "sbtix-local-maven-dependencies: file://${localBuildsRepo}, ${mavenPattern}"
               "sbtix-local-ivy-dependencies: file://${localBuildsRepo}, ${ivyRepoPattern}"
             ]) ++ [ localRepoEntry ] ++ remoteDefaults;
-
-          # This takes a couple of seconds, but only needs to run when dependencies have changed.
-          # It's probably near-instantaneous if done in, say, python.
-          combinedCas = runCommand "${name}-cas" {} ''
-            mkdir -p $out/cas
-            for casRef in ${nixrepo}/cas/*; do
-              ln -sf "$(readlink "$casRef")" $out/cas/$(basename "$casRef")
-            done
-          '';
-
 
           # SBT Launcher Configuration
           # http://www.scala-sbt.org/0.13.5/docs/Launcher/Configuration.html
@@ -417,7 +410,7 @@ in rec {
               saved=0
               while read file; do
                 hash="$(sha256sum "$file" | cut -c -64 | tr / _)"
-                entry="${combinedCas}/cas/$hash"
+                entry="${nixrepo}/cas/$hash"
                 if [[ -e $entry ]]; then
                   size="$(stat -c%s $file)"
                   echo 1>&2 "replacing $file ($size bytes)"
@@ -435,7 +428,6 @@ in rec {
             # around in the outputs, they'd just bloat the user package for no
             # good reason.
             disallowedReferences = [
-              combinedCas
               sbtixRepos
               nixrepo
             ]
