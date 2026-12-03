@@ -8,6 +8,9 @@ let
   digest = builtins.hashString "sha256" contents;
   first = pkgs.writeText "first-artifact" contents;
   last = pkgs.writeText "last-artifact" contents;
+  alternateContents = "overwritten artifact";
+  alternate = pkgs.writeText "overwritten-artifact" alternateContents;
+  alternateDigest = builtins.hashString "sha256" alternateContents;
   fetched = file: { url = file; sha256 = pkgs.lib.toUpper digest; };
   localRepo = pkgs.runCommand "local-ivy-repo" {} ''
     mkdir -p "$out/org.example/tool/1.0/jars"
@@ -18,6 +21,7 @@ let
   pomPath = "maven/org/example/widget/1.2/widget-1.2.pom";
   repo = sbtix.mkRepo "test-mirror" {
     "/${nestedPath}" = fetched first;
+    "/${pomPath}" = { url = alternate; sha256 = alternateDigest; };
     "${pomPath}" = fetched last;
     "ivy/${ivyPath}" = { type = "built"; path = ivyPath; };
   } localRepo;
@@ -29,7 +33,9 @@ pkgs.runCommand "check-sbtix-mirror" {} ''
 
   test "$(readlink "${repo}/${nestedPath}")" = "${first}"
   test "$(readlink "${repo}/${pomPath}")" = "${last}"
-  # Both fetched artifacts have the same digest. The final sorted path wins.
+  # A leading slash aliases the same mirror path, but its artifact is still in the CAS.
+  test "$(readlink "${repo}/cas/${alternateDigest}")" = "${alternate}"
+  # When two artifacts share a digest, the final sorted path wins.
   test "$(readlink "${repo}/cas/${digest}")" = "${last}"
 
   localArtifact="$(readlink "${repo}/ivy/${ivyPath}")"

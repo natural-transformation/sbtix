@@ -212,12 +212,13 @@ in rec {
             sha256 = if built then null else attrs.sha256;
           };
       in runCommand name {
+        nativeBuildInputs = [ python3 ];
         manifest = builtins.toJSON (mapAttrsToList manifestEntry artifacts);
         passAsFile = [ "manifest" ];
       } ''
         mkdir -p "$out/cas"
         cd "$out"
-        ${python3.interpreter} - "$manifestPath" <<'PY'
+        python3 - "$manifestPath" <<'PY'
         import hashlib
         import json
         import sys
@@ -235,11 +236,17 @@ in rec {
             path = Path(entry["path"].lstrip("/"))
             source = entry["source"]
             path.parent.mkdir(parents=True, exist_ok=True)
+            # Distinct lock keys can resolve to the same mirror path.
+            if path.is_symlink():
+                path.unlink()
             path.symlink_to(source)
 
             if entry["sha256"] is None:
+                sha256 = hashlib.sha256()
                 with open(source, "rb") as artifact:
-                    digest = hashlib.file_digest(artifact, "sha256").hexdigest()
+                    while chunk := artifact.read(1024 * 1024):
+                        sha256.update(chunk)
+                digest = sha256.hexdigest()
             else:
                 digest = entry["sha256"].lower().replace("/", "_")
             # The last artifact in lock-path order supplies the link for a shared hash.
