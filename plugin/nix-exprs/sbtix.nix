@@ -221,6 +221,7 @@ in rec {
         python3 - "$manifestPath" <<'PY'
         import hashlib
         import json
+        import os
         import sys
         import xml.etree.ElementTree as ET
         from collections import defaultdict
@@ -231,7 +232,6 @@ in rec {
             entries = json.load(manifest)
 
         cas = {}
-        versions = defaultdict(set)
         for entry in entries:
             path = Path(entry["path"].lstrip("/"))
             source = entry["source"]
@@ -252,21 +252,27 @@ in rec {
             # The last artifact in lock-path order supplies the link for a shared hash.
             cas[digest] = source
 
-            # A matching file may live below the version directory, e.g. in jars/.
-            if path.parts[0] == "cas" or path.parts[0].startswith("."):
-                continue
-            for version_dir in path.parents:
-                module_dir = version_dir.parent
-                if not module_dir.parts:
-                    break
-                if version_dir.name.startswith("."):
-                    continue
-                prefix = f"{module_dir.name}-{version_dir.name}"
-                if fnmatchcase(path.name, prefix + ".*") or fnmatchcase(path.name, prefix + "-*.*"):
-                    versions[module_dir].add(version_dir.name)
-
         for digest, source in cas.items():
             (Path("cas") / digest).symlink_to(source)
+
+        # Walk the finished mirror once so aliases use the names and directories
+        # present on this filesystem. Each physical module gets one version set.
+        versions = defaultdict(set)
+        for directory, subdirs, files in os.walk("."):
+            if directory == ".":
+                subdirs[:] = [name for name in subdirs if name != "cas" and not name.startswith(".")]
+                continue
+            for name in files:
+                # Classifier artifacts can live below the version directory.
+                for version_dir in (Path(directory) / name).parents:
+                    module_dir = version_dir.parent
+                    if not module_dir.parts:
+                        break
+                    if version_dir.name.startswith("."):
+                        continue
+                    prefix = f"{module_dir.name}-{version_dir.name}"
+                    if fnmatchcase(name, prefix + ".*") or fnmatchcase(name, prefix + "-*.*"):
+                        versions[module_dir].add(version_dir.name)
 
         for module_dir, revisions in versions.items():
             metadata = ET.Element("metadata")

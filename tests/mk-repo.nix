@@ -25,6 +25,10 @@ let
     "${pomPath}" = fetched last;
     "ivy/${ivyPath}" = { type = "built"; path = ivyPath; };
   } localRepo;
+  mixedCaseRepo = sbtix.mkRepo "test-mixed-case-mirror" {
+    "Central/org/example/widget/1.0/widget-1.0.jar" = fetched first;
+    "central/org/example/widget/2.0/widget-2.0.jar" = fetched last;
+  } "";
   empty = sbtix.mkRepo "test-empty-mirror" {} "";
 in
 pkgs.runCommand "check-sbtix-mirror" {} ''
@@ -56,5 +60,21 @@ pkgs.runCommand "check-sbtix-mirror" {} ''
     </versioning>
   </metadata>
   XML
+
+  check_versions() {
+    local metadata="$1/maven-metadata.xml"
+    shift
+    diff -u <(printf '%s\n' "$@") <(sed -n 's/^ *<version>\([^<]*\)<\/version>$/\1/p' "$metadata")
+  }
+  upper="${mixedCaseRepo}/Central/org/example/widget"
+  lower="${mixedCaseRepo}/central/org/example/widget"
+  test "$(readlink "$upper/1.0/widget-1.0.jar")" = "${first}"
+  test "$(readlink "$lower/2.0/widget-2.0.jar")" = "${last}"
+  if [[ "$upper" -ef "$lower" ]]; then
+    check_versions "$upper" 1.0 2.0
+  else
+    check_versions "$upper" 1.0
+    check_versions "$lower" 2.0
+  fi
   touch "$out"
 ''
